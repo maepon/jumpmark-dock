@@ -866,8 +866,8 @@ test("#76 AC-26: CLAUDE.md の Storage Schema", () => {
   }
 });
 
-test("#76 AC-27: 引き継ぎ記録に「Unreleased: なし」が残らない", () => {
-  assert.ok(
-    !readDoc("docs/work-session-handoff.md").includes("`[Unreleased]`）: なし"),
-  );
+// 実装の時点では「[Unreleased]: なし」が残らないことを確かめていた。v2.6.0 のリリースで
+// [Unreleased] が空に戻るので、引き継ぎ記録に #76 が書かれていることを確かめる形にした
+test("#76 AC-27: 引き継ぎ記録に #76 が書かれている", () => {
+  assert.ok(readDoc("docs/work-session-handoff.md").includes("#76"));
 });
