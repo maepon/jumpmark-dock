@@ -203,7 +203,12 @@ test("writeJumpmarksStore calls set once", async () => {
   await sandbox.writeJumpmarksStore(data);
   assert.deepStrictEqual(plain(state.setCalls), [
     {
-      "jm:7": { d: data },
+      "jm:7": {
+        f: 1,
+        d: {
+          "a.com": [plain(sandbox.compactJumpmark(data["a.com"][0], "a.com"))],
+        },
+      },
       "jm:meta": { v: 2, legacyIds: [] },
     },
   ]);

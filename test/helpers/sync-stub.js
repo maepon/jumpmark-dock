@@ -111,8 +111,58 @@ function buildItems(jumpmarks) {
   return plain(builderSandbox.buildJumpmarksStorageItems(jumpmarks));
 }
 
+// v2.5.0 形式（今の形・印なし）の項目群を作る。#76 より前の buildBucketItems と同じ分け方。
+// shared.js の書き込み関数は詰めた形を作るので、古い形のストアを用意するテストはこちらを使う
+function buildLegacyShapeItems(jumpmarks) {
+  buildItems({});
+  const s = builderSandbox;
+  const LIMIT = 8192;
+  const items = {};
+  for (const [bucket, data] of s.groupJumpmarksByBucket(jumpmarks)) {
+    const headKey = `jm:${bucket}`;
+    const single = { d: plain(data) };
+    if (s.calculateStorageItemBytes(headKey, single) <= LIMIT) {
+      items[headKey] = single;
+      continue;
+    }
+    const wrap = (index, d) =>
+      index === 0 ? { n: 999, r: "ffffffff", d } : { r: "ffffffff", d };
+    const keyOf = (index) => (index === 0 ? headKey : `jm:${bucket}:${index}`);
+    const chunks = [{}];
+    for (const url of Object.keys(data)) {
+      for (const jumpmark of data[url]) {
+        const index = chunks.length - 1;
+        const current = chunks[index];
+        const candidate = {
+          ...current,
+          [url]: [...(current[url] ?? []), plain(jumpmark)],
+        };
+        const fits =
+          s.calculateStorageItemBytes(keyOf(index), wrap(index, candidate)) <=
+          LIMIT;
+        if (fits || Object.keys(current).length === 0) {
+          chunks[index] = candidate;
+        } else {
+          chunks.push({ [url]: [plain(jumpmark)] });
+        }
+      }
+    }
+    if (chunks.length === 1) {
+      items[headKey] = { d: chunks[0] };
+      continue;
+    }
+    const rev = s.hashStringFnv1a(s.canonicalizeBucketData(data));
+    chunks.forEach((d, index) => {
+      items[keyOf(index)] =
+        index === 0 ? { n: chunks.length, r: rev, d } : { r: rev, d };
+    });
+  }
+  return plain(items);
+}
+
 module.exports = {
   ROOT,
+  buildLegacyShapeItems,
   plain,
   readSource,
   createSyncStub,

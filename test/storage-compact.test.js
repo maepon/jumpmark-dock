@@ -1,9 +1,16 @@
-// 詰めた保存形式（#37 段階 1）を読めること、書き込みは今の形のままであることを確かめる。
-// テスト名の AC-n は Issue #37 の指示書の受入基準の番号（AC-18 は欠番）
+// 詰めた保存形式（#37）を読めること、書き込みは詰めた形で行うこと（段階 2、#76）を確かめる。
+// テスト名の AC-n は Issue #37 の指示書の受入基準の番号（AC-18 は欠番）。
+// 段階 1 の考えで「今の形で書く」ことを確かめていた AC-14 / AC-16 / AC-17 / AC-29 は、
+// 段階 2 の仕様（詰めた形で書く）に合わせて中身を書き換えてある
 const test = require("node:test");
 const assert = require("node:assert");
 const vm = require("node:vm");
-const { plain, readSource, createSyncStub } = require("./helpers/sync-stub");
+const {
+  plain,
+  readSource,
+  createSyncStub,
+  buildLegacyShapeItems,
+} = require("./helpers/sync-stub");
 
 // shared.js を読み込んだ sandbox（1 sandbox に 1 回だけ読む）
 function load(items = {}) {
@@ -122,8 +129,8 @@ function makeBigData() {
   return { ...makeData(), [BIG_URL]: list };
 }
 
-// 今の形で保存した項目群
-const currentItems = (data) => plain(pure.buildJumpmarksStorageItems(data));
+// 今の形（v2.5.0 形式、印なし）で保存した項目群。shared.js の書き込み関数は詰めた形を作るので、テスト側で作る
+const currentItems = (data) => buildLegacyShapeItems(data);
 
 // 詰めた形のストア：compactBucket(bucket) が真のバケットの全項目の d を詰めて f: 1 を付ける
 function compactItems(data, compactBucket = () => true) {
@@ -498,16 +505,31 @@ test("AC-28: entry with id and extra i is kept as is", async () => {
 
 // ---- 書き込み ----
 
-test("AC-14: write of mixed store is a no-op", async () => {
+test("AC-14: write of compact store is a no-op; mixed store rewrites only unmarked buckets", async () => {
   const data = makeData();
+  const compact = {
+    ...compactItems(data),
+    ...META,
+  };
+  const all = load(compact);
+  await all.sandbox.writeJumpmarksStore(await all.sandbox.readJumpmarksStore());
+  assert.strictEqual(all.state.setCalls.length, 0);
+  assert.strictEqual(all.state.removeCalls.length, 0);
+
   const items = {
     ...compactItems(data, (bucket) => bucket % 2 === 0),
     ...META,
   };
   const { sandbox, state } = load(items);
   await sandbox.writeJumpmarksStore(await sandbox.readJumpmarksStore());
-  assert.strictEqual(state.setCalls.length, 0);
-  assert.strictEqual(state.removeCalls.length, 0);
+  assert.strictEqual(state.setCalls.length, 1);
+  assert.ok(Object.keys(state.setCalls[0]).length > 0);
+  for (const key of Object.keys(state.setCalls[0])) {
+    assert.strictEqual(bucketOfKey(key) % 2, 1, key);
+  }
+  for (const item of Object.values(state.items)) {
+    if (item.d) assert.strictEqual(item.f, 1);
+  }
 });
 
 test("AC-15: saveJumpmark elsewhere leaves compact bucket untouched", async () => {
@@ -538,7 +560,7 @@ test("AC-15: saveJumpmark elsewhere leaves compact bucket untouched", async () =
   }
 });
 
-test("AC-16: deleteJumpmark rewrites compact bucket in current format", async () => {
+test("AC-16: deleteJumpmark rewrites the bucket in compact format", async () => {
   const data = makeData();
   const items = {
     ...compactItems(data, (bucket) => bucket % 2 === 0),
@@ -556,12 +578,15 @@ test("AC-16: deleteJumpmark rewrites compact bucket in current format", async ()
   const headKey = `jm:${bucketOfUrl(url)}`;
   const written = state.setCalls.find((call) => headKey in call);
   assert.ok(written);
-  assert.deepStrictEqual(written[headKey], currentItems(expected)[headKey]);
-  assert.ok(!("f" in written[headKey]));
+  assert.deepStrictEqual(
+    written[headKey],
+    plain(pure.buildJumpmarksStorageItems(expected))[headKey],
+  );
+  assert.strictEqual(written[headKey].f, 1);
   assert.deepStrictEqual(plain(await sandbox.readJumpmarksStore()), expected);
 });
 
-test("AC-17: current-format store never gets compact writes", async () => {
+test("AC-17: writes are always compact", async () => {
   const data = makeData();
   const { sandbox, state } = load({ ...currentItems(data), ...META });
   const saved = await sandbox.saveJumpmark({
@@ -581,18 +606,19 @@ test("AC-17: current-format store never gets compact writes", async () => {
         assert.strictEqual(value.v, 2);
         continue;
       }
-      assert.ok(!("f" in value), key);
+      if (!Object.values(value.d).some((list) => list.length > 0)) continue;
+      assert.strictEqual(value.f, 1, key);
       for (const list of Object.values(value.d)) {
         for (const jumpmark of list) {
-          assert.strictEqual(typeof jumpmark.id, "string");
-          assert.ok(!("i" in jumpmark));
+          assert.strictEqual(typeof jumpmark.i, "string");
+          assert.ok(!("id" in jumpmark));
         }
       }
     }
   }
 });
 
-test("AC-29: unmarked compact entries cause one rewrite in current format", async () => {
+test("AC-29: unmarked compact entries cause one rewrite in compact format", async () => {
   const data = makeData();
   const url = urls.even[0];
   const { items, key } = unmarkedCompactItems(data, url);
@@ -601,24 +627,13 @@ test("AC-29: unmarked compact entries cause one rewrite in current format", asyn
   const { sandbox, state } = load(items);
   await sandbox.writeJumpmarksStore(await sandbox.readJumpmarksStore());
 
-  const expected = pure.buildJumpmarksStorageItems(
-    Object.fromEntries([[url, data[url]]]),
+  const expected = plain(
+    pure.buildJumpmarksStorageItems(Object.fromEntries([[url, data[url]]])),
   );
   assert.strictEqual(state.setCalls.length, 1);
-  assert.deepStrictEqual(
-    Object.keys(state.setCalls[0]).sort(),
-    Object.keys(plain(expected)).sort(),
-  );
   assert.ok(key in state.setCalls[0]);
-  const bucketItems = currentItems(data);
-  assert.deepStrictEqual(state.setCalls[0][key], bucketItems[key]);
-  for (const list of Object.values(state.setCalls[0][key].d)) {
-    for (const jumpmark of list) {
-      assert.strictEqual(typeof jumpmark.id, "string");
-      assert.ok(!("i" in jumpmark));
-    }
-  }
-  assert.ok(!("f" in state.setCalls[0][key]));
+  assert.deepStrictEqual(state.setCalls[0][key], expected[key]);
+  assert.strictEqual(state.setCalls[0][key].f, 1);
   assert.strictEqual(state.removeCalls.length, 0);
 
   // 2 回目は書かない
@@ -626,11 +641,8 @@ test("AC-29: unmarked compact entries cause one rewrite in current format", asyn
   assert.strictEqual(state.setCalls.length, 1);
   assert.strictEqual(state.removeCalls.length, 0);
 
-  // f: 1 のバケットだけの混在ストアでは書かない
-  const marked = load({
-    ...compactItems(data, (bucket) => bucket % 2 === 0),
-    ...META,
-  });
+  // f: 1 のバケットだけのストアでは書かない
+  const marked = load({ ...compactItems(data), ...META });
   await marked.sandbox.writeJumpmarksStore(
     await marked.sandbox.readJumpmarksStore(),
   );
@@ -675,9 +687,19 @@ test("AC-23: README data structure sections", () => {
     }
   }
   assert.ok(/印の無い項目/.test(ja));
-  assert.ok(/書き込みは今の形/.test(ja));
+  assert.ok(ja.includes("書き込みは詰めた形で行います"));
+  assert.ok(
+    ja.includes(
+      "自分のプロパティとして `id` を持つエントリは今の形として読みます",
+    ),
+  );
+  assert.ok(!ja.includes("書き込みは今の形"));
   assert.ok(/without the marker/.test(en));
-  assert.ok(/writes the current format/.test(en));
+  assert.ok(en.includes("writes the compact form"));
+  assert.ok(
+    en.includes("an entry that has an own `id` is read as the current format"),
+  );
+  assert.ok(!en.includes("writes the current format"));
   const rows = (text) => text.split("\n").filter((l) => l.startsWith("| `"));
   assert.strictEqual(rows(ja).length, rows(en).length);
 });
@@ -702,9 +724,12 @@ test("AC-25: CLAUDE.md Storage Schema", () => {
     "`i`",
     "`x`",
     "no own `id`",
-    "reads the compact form but never writes",
-    "rewritten in the current format",
+    "writes the compact form",
+    "own `id` is read as the current format",
   ]) {
     assert.ok(text.includes(word), word);
   }
+  const whole = readDoc("CLAUDE.md");
+  assert.ok(!whole.includes("never writes"));
+  assert.ok(!whole.includes("read only)"));
 });

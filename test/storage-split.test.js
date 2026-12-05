@@ -94,9 +94,6 @@ const bigJumpmark = (i) => ({
 });
 const bigList = (n) => Array.from({ length: n }, (_, i) => bigJumpmark(i));
 
-// "jm:7" の項目がちょうど bytes になる 1 件の Jumpmark（4 + 30 + 文字数）
-const jumpmarkForBucket7Bytes = (bytes) => ({ title: "x".repeat(bytes - 34) });
-
 // 値が JSON で bytes - key のバイト数になる項目（キー + 値 = bytes）
 const valueWithBytes = (key, bytes) => "x".repeat(bytes - utf8(key) - 2);
 
@@ -142,7 +139,12 @@ test("AC-4: buildJumpmarksStorageItems basics", () => {
   const { sandbox } = load();
   assert.deepStrictEqual(
     plain(sandbox.buildJumpmarksStorageItems({ "a.com": [J1] })),
-    { "jm:7": { d: { "a.com": [J1] } } },
+    {
+      "jm:7": {
+        f: 1,
+        d: { "a.com": [plain(sandbox.compactJumpmark(J1, "a.com"))] },
+      },
+    },
   );
   assert.deepStrictEqual(
     plain(sandbox.buildJumpmarksStorageItems({ "a.com": [], "b.com": [] })),
@@ -434,7 +436,9 @@ test("AC-19: legacy addition appears and is recorded", async () => {
     "3",
     "4",
   ]);
-  assert.ok(state.items["jm:7"].d["a.com"].some((j) => j.id === "4"));
+  // 保存は詰めた形（id は i）
+  assert.strictEqual(state.items["jm:7"].f, 1);
+  assert.ok(state.items["jm:7"].d["a.com"].some((j) => j.i === "4"));
 });
 
 test("AC-20: legacy edit is not reflected", async () => {
@@ -558,7 +562,10 @@ test("AC-23: first write to empty store", async () => {
   assert.deepStrictEqual(state.getCalls, [null]);
   assert.deepStrictEqual(state.setCalls, [
     {
-      "jm:7": { d: { "a.com": [J1] } },
+      "jm:7": {
+        f: 1,
+        d: { "a.com": [plain(sandbox.compactJumpmark(J1, "a.com"))] },
+      },
       "jm:meta": { v: 2, legacyIds: [] },
     },
   ]);
@@ -616,7 +623,10 @@ test("AC-27: shrinking a bucket clears continuation items", async () => {
   state.setCalls.length = 0;
   await sandbox.writeJumpmarksStore({ "a.com": [J1] });
   const call = state.setCalls[0];
-  assert.deepStrictEqual(call["jm:7"], { d: { "a.com": [J1] } });
+  assert.deepStrictEqual(call["jm:7"], {
+    f: 1,
+    d: { "a.com": [plain(sandbox.compactJumpmark(J1, "a.com"))] },
+  });
   assert.deepStrictEqual(call["jm:7:1"], { r: "", d: {} });
   assert.deepStrictEqual(call["jm:7:2"], { r: "", d: {} });
   assert.strictEqual(state.removeCalls.length, 1);
@@ -639,18 +649,27 @@ test("AC-28: set failure rejects, no remove, no logs", async () => {
 
 test("AC-29: per-item boundary 8192/8193", async () => {
   const ok = load();
-  const fits = jumpmarkForBucket7Bytes(8192);
-  assert.strictEqual(
-    ok.sandbox.calculateStorageItemBytes("jm:7", { d: { "a.com": [fits] } }),
-    8192,
-  );
+  // 詰めた形（f: 1）の項目の大きさで境界を作る。title は ASCII なので 1 文字 1 バイト
+  const compactBytes = (sandbox, jumpmark) =>
+    sandbox.calculateStorageItemBytes("jm:7", {
+      f: 1,
+      d: { "a.com": [sandbox.compactJumpmark(jumpmark, "a.com")] },
+    });
+  const forBytes = (sandbox, bytes) => {
+    const base = compactBytes(sandbox, { title: "" });
+    return { title: "x".repeat(bytes - base) };
+  };
+  const fits = forBytes(ok.sandbox, 8192);
+  assert.strictEqual(compactBytes(ok.sandbox, fits), 8192);
   await ok.sandbox.writeJumpmarksStore({ "a.com": [fits] });
   assert.strictEqual(ok.state.setCalls.length, 1);
 
   const over = load();
+  const tooBig = forBytes(over.sandbox, 8193);
+  assert.strictEqual(compactBytes(over.sandbox, tooBig), 8193);
   await assert.rejects(
     over.sandbox.writeJumpmarksStore({
-      "a.com": [jumpmarkForBucket7Bytes(8193)],
+      "a.com": [tooBig],
     }),
     (e) => over.sandbox.isStorageQuotaError(e) === true,
   );
