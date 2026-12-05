@@ -158,8 +158,9 @@ test("saveJumpmarksToStorage saves when small", async () => {
   const { sandbox, calls } = loadSandbox("options.js", {});
   await sandbox.saveJumpmarksToStorage([{ title: "t", sourceUrl: "a.com" }]);
   assert.strictEqual(calls.set.length, 1);
-  assert.deepStrictEqual(calls.set[0], {
-    "jm:7": { d: { "a.com": [{ title: "t", sourceUrl: "a.com" }] } },
+  // 保存は詰めた形（f: 1）。sourceUrl はバケットのキーと同じなので省かれる
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(calls.set[0])), {
+    "jm:7": { f: 1, d: { "a.com": [{ t: "t", a: ["icon"] }] } },
     "jm:meta": { v: 2, legacyIds: [] },
   });
 });
@@ -169,9 +170,14 @@ test("saveJumpmarksToStorage saves when the bucket item is exactly 8192 bytes", 
   const build = (padding) => [
     { title: "x".repeat(padding), sourceUrl: "a.com" },
   ];
-  const base = sandbox.calculateStorageItemBytes("jm:7", {
-    d: { "a.com": build(0) },
+  // 詰めた形（f: 1）の項目の大きさで測る
+  const compactItem = (padding) => ({
+    f: 1,
+    d: {
+      "a.com": build(padding).map((j) => sandbox.compactJumpmark(j, "a.com")),
+    },
   });
+  const base = sandbox.calculateStorageItemBytes("jm:7", compactItem(0));
   await sandbox.saveJumpmarksToStorage(build(QUOTA - base));
   assert.strictEqual(calls.set.length, 1);
   assert.strictEqual(

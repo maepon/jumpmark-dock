@@ -100,6 +100,9 @@ Data is stored in `chrome.storage.sync`. With Chrome sync turned on, it syncs ac
 - The add form shows a warning when you're close to the limit
 - Saves that would exceed the limit (adding, editing, importing) are not performed, and the reason is shown
 - Data in the format of v2.3.0 and earlier (the `jumpmarks` item) is kept for compatibility with older versions. It counts toward usage
+- Data is saved in the compact form, so more Jumpmarks fit in the same space (a typical Jumpmark gets about 30% smaller). On the first save, older-format data is also rewritten in the compact form all at once
+- On a device still running v2.5.0 that has not been updated, saving, editing, and deleting may fail when the compact form fills the storage close to the limit (no data is lost; updating to the new version fixes it)
+- On devices running v2.4.x (v2.4.0 to v2.4.2), Jumpmarks saved in the compact form are not displayed or handled correctly (no data is lost; updating restores them)
 
 ## Development
 
@@ -164,7 +167,7 @@ In `chrome.storage.sync`, this is split by an FNV-1a hash of the source URL into
 - `jm:meta`: `{ "v": 2, "legacyIds": [...] }`. The ids of Jumpmarks already imported from the legacy format
 - `jumpmarks`: the format of v2.3.0 and earlier (all data in one item). Kept for compatibility; never rewritten or deleted
 
-#### Compact form (read only)
+#### Compact form
 
 When a bucket item has `"f": 1`, the Jumpmarks in its `d` are stored in a compact form (the marker is set per item):
 
@@ -180,7 +183,8 @@ When a bucket item has `"f": 1`, the Jumpmarks in its `d` are stored in a compac
 
 - `sourceUrl` isn't stored; it's restored from the key (source URL) inside the bucket. `isWildcard` is restored as `true` when the key ends with `*`
 - Even in an item without the marker, an entry that has no own `id` and has a string `i` is read as compact
-- The current version reads the compact form, but it writes the current format. A bucket whose item without the marker holds compact entries is rewritten in the current format on write
+- Even in an item with the marker (`"f": 1`), an entry that has an own `id` is read as the current format
+- The current version writes the compact form. On write, every bucket that has Jumpmarks in an item without the marker is rewritten in the compact form
 
 ### Debugging
 

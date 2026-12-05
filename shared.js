@@ -668,20 +668,24 @@ function groupJumpmarksByBucket(jumpmarks) {
 // 1 バケット分のデータを、1 項目 8,192 バイト以下の項目群（先頭項目 + 続き項目）にする
 function buildBucketItems(bucket, data) {
   const headKey = getBucketHeadKey(bucket);
-  const single = { d: data };
+  // 書き込みは詰めた形（f: 1）で行う。大きさの測定も分割も詰めた後の値で行う
+  const compact = compactBucketData(data);
+  const single = { f: JUMPMARKS_COMPACT_FORMAT, d: compact };
   if (calculateStorageItemBytes(headKey, single) <= SYNC_QUOTA_BYTES_PER_ITEM) {
     return { [headKey]: single };
   }
 
   // n と r は詰め終わるまで決まらないので、最大幅の仮値で大きさを見積もる
   const wrap = (index, d) =>
-    index === 0 ? { n: 999, r: "ffffffff", d } : { r: "ffffffff", d };
+    index === 0
+      ? { f: JUMPMARKS_COMPACT_FORMAT, n: 999, r: "ffffffff", d }
+      : { f: JUMPMARKS_COMPACT_FORMAT, r: "ffffffff", d };
   const keyOf = (index) =>
     index === 0 ? headKey : getBucketContinuationKey(bucket, index);
 
   const chunks = [{}];
-  for (const url of Object.keys(data)) {
-    for (const jumpmark of data[url]) {
+  for (const url of Object.keys(compact)) {
+    for (const jumpmark of compact[url]) {
       const index = chunks.length - 1;
       const current = chunks[index];
       const candidate = {
@@ -700,13 +704,15 @@ function buildBucketItems(bucket, data) {
   }
 
   if (chunks.length === 1) {
-    return { [headKey]: { d: chunks[0] } };
+    return { [headKey]: { f: JUMPMARKS_COMPACT_FORMAT, d: chunks[0] } };
   }
   const rev = hashStringFnv1a(canonicalizeBucketData(data));
   const items = {};
   chunks.forEach((d, index) => {
     items[keyOf(index)] =
-      index === 0 ? { n: chunks.length, r: rev, d } : { r: rev, d };
+      index === 0
+        ? { f: JUMPMARKS_COMPACT_FORMAT, n: chunks.length, r: rev, d }
+        : { f: JUMPMARKS_COMPACT_FORMAT, r: rev, d };
   });
   return items;
 }
@@ -768,7 +774,7 @@ function isoStringToEpochMs(value) {
 }
 
 // Jumpmark を詰めたエントリにする。sourceUrl はバケットの中のキー。
-// 段階 1 では保存に使わない（読み込みの確認用）。段階 2 で書き込みに使う
+// 書き込み（buildBucketItems）で使う
 function compactJumpmark(jumpmark, sourceUrl) {
   if (!isPlainObject(jumpmark)) return jumpmark;
 
@@ -899,8 +905,9 @@ function expandBucketData(data) {
 }
 
 // 1 バケットの項目から内容を読み取る。続き項目が欠けている・食い違うときは、ある分を連結して重複を除く。
-// 詰めた形のエントリは、連結の前に今の形へ戻す。印（f: 1）の無い項目に詰めたエントリがあったときは
-// needsRewrite を true にする（書き込みのとき今の形で書き直すため）
+// 詰めた形のエントリは、連結の前に今の形へ戻す。ただし印（f: 1）の項目の中でも、自分のプロパティとして
+// id を持つエントリは今の形としてそのまま読む。読む項目のうち印の無い項目がエントリを持つときは
+// hasUnmarkedEntries を true にする（書き込みのとき詰めた形で書き直すため）
 function readBucketData(head, continuations) {
   const headItem = isPlainObject(head) ? head : null;
   const n =
@@ -925,18 +932,22 @@ function readBucketData(head, continuations) {
   }
 
   const data = {};
-  let needsRewrite = false;
+  let hasUnmarkedEntries = false;
   for (const item of sources) {
     if (!isPlainObject(item) || !isPlainObject(item.d)) continue;
     const marked = item.f === JUMPMARKS_COMPACT_FORMAT;
+    if (!marked && itemHasEntries(item)) hasUnmarkedEntries = true;
     for (const [url, list] of Object.entries(item.d)) {
       if (!Array.isArray(list)) continue;
       if (!data[url]) data[url] = [];
       for (const entry of list) {
         if (marked) {
-          data[url].push(expandJumpmark(entry, url));
+          data[url].push(
+            isPlainObject(entry) && hasOwn(entry, "id")
+              ? entry
+              : expandJumpmark(entry, url),
+          );
         } else if (isCompactJumpmarkEntry(entry)) {
-          needsRewrite = true;
           data[url].push(expandJumpmark(entry, url));
         } else {
           data[url].push(entry);
@@ -944,7 +955,7 @@ function readBucketData(head, continuations) {
       }
     }
   }
-  if (consistent) return { data, needsRewrite };
+  if (consistent) return { data, hasUnmarkedEntries };
 
   for (const url of Object.keys(data)) {
     const seen = new Set();
@@ -959,7 +970,16 @@ function readBucketData(head, continuations) {
       return true;
     });
   }
-  return { data, needsRewrite };
+  return { data, hasUnmarkedEntries };
+}
+
+// 項目の d がプレーンなオブジェクトで、値のどれかが長さ 1 以上の配列なら true
+function itemHasEntries(item) {
+  return (
+    isPlainObject(item) &&
+    isPlainObject(item.d) &&
+    Object.values(item.d).some((list) => Array.isArray(list) && list.length > 0)
+  );
 }
 
 // get(null) の結果から、バケットごとの今の内容と、今あるキーの一覧を集める（バケット番号の昇順）
@@ -987,8 +1007,8 @@ function collectBucketsFromItems(items) {
   const buckets = new Map();
   for (const bucket of [...groups.keys()].sort((a, b) => a - b)) {
     const { head, continuations, keys } = groups.get(bucket);
-    const { data, needsRewrite } = readBucketData(head, continuations);
-    buckets.set(bucket, { data, keys, needsRewrite });
+    const { data, hasUnmarkedEntries } = readBucketData(head, continuations);
+    buckets.set(bucket, { data, keys, hasUnmarkedEntries });
   }
   return buckets;
 }
@@ -1093,11 +1113,12 @@ async function writeJumpmarksStore(jumpmarks, { checkQuota = true } = {}) {
   for (const bucket of buckets) {
     const existing = current.get(bucket);
     const data = next.get(bucket) ?? {};
-    // 内容が同じなら書かない。ただし印の無い項目に詰めたエントリがあるバケットは今の形で書き直す
+    // 内容が同じなら書かない。ただし書き込み後が空でなく、印の無い項目にエントリがあるバケットは
+    // 詰めた形で書き直す
     if (
       canonicalizeBucketData(existing?.data ?? {}) ===
         canonicalizeBucketData(data) &&
-      !existing?.needsRewrite
+      !(existing?.hasUnmarkedEntries && Object.keys(data).length > 0)
     ) {
       continue;
     }
