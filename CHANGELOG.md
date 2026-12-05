@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-05
+
 ### Changed
 
 - 詰めた形で書き込むようにして、同じ容量（`chrome.storage.sync` 全体 102,400 バイト）に入る件数を増やした（#76、#37 段階 2）。最初の書き込みで、印（`"f": 1`）の無い項目にエントリがあるバケットを、変わったバケットと同じ 1 回の `set` ですべて詰めた形に書き直す。容量の判定は今までどおり実際の大きさで行う。削除跡・`jm:meta`・旧形式の `jumpmarks` 項目は今までどおり（旧形式の項目は書き換えも削除もしない）
